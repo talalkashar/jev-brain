@@ -10,6 +10,7 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import stat
 import sysconfig
 import tomllib
@@ -18,8 +19,24 @@ from pathlib import Path, PurePosixPath
 
 AGENTS = ("claude-code", "cursor", "codex")
 
-_SERVER = {"type": "stdio", "command": "jev-brain-mcp", "args": []}
-_TOML_BLOCK = '[mcp_servers.jev-brain]\ncommand = "jev-brain-mcp"\nargs = []\n'
+
+def server_command() -> str:
+    """Absolute path of the installed server, so a GUI client's short PATH still finds it."""
+    name = "jev-brain-mcp" + (".exe" if os.name == "nt" else "")
+    installed = Path(sysconfig.get_path("scripts")) / name
+    if installed.is_file() and os.access(installed, os.X_OK):
+        return str(installed.absolute())
+    found = shutil.which("jev-brain-mcp")
+    return str(Path(found).absolute()) if found else "jev-brain-mcp"
+
+
+def _server_entry() -> dict:
+    return {"type": "stdio", "command": server_command(), "args": []}
+
+
+def _toml_block() -> str:
+    # A JSON string literal is a valid TOML basic string for any path.
+    return f"[mcp_servers.jev-brain]\ncommand = {json.dumps(server_command())}\nargs = []\n"
 
 
 class InstallError(ValueError):
@@ -60,7 +77,7 @@ def apply_install(home: Path, planned: list[PlannedWrite], *, yes: bool) -> str:
         lines.append(f"agent: {_agent_label(root, item.path)}")
         lines.append(f"file: {item.path.relative_to(root).as_posix()}")
         lines.append("keep existing MCP configuration" if item.content == item.existing else
-                     "add jev-brain with command jev-brain-mcp")
+                     f"add jev-brain with command {server_command()}")
     if not yes:
         lines.append("dry run: no files written. Pass --yes to write them.")
         return "\n".join(lines) + "\n"
@@ -209,7 +226,7 @@ def _upsert_json(existing: str | None) -> str:
         raise InstallError("mcpServers must be a JSON object")
     if _has_server_policy(servers, data):
         return existing
-    servers["jev-brain"] = dict(_SERVER)
+    servers["jev-brain"] = _server_entry()
     data["mcpServers"] = servers
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
@@ -224,6 +241,68 @@ _POLICY_FIELDS = {
 _POLICY_NAMES = _NAMES | _COMMANDS | {
     f"mcp__{name}{suffix}" for name in _NAMES for suffix in ("", "__use", "__decide", "__health")
 }
+
+
+# Command launchers that run their operand. Each maps to (flags, options taking a
+# value, leading operands before the command). Anything else needs manual review.
+_LAUNCHERS = {
+    "nice": ({"--"}, {"-n", "--adjustment"}, 0),
+    "nohup": (set(), set(), 0),
+    "time": ({"-p", "-l", "-h", "-a", "-v", "--portability", "--verbose", "--append"},
+             {"-o", "-f", "--output", "--format"}, 0),
+    "timeout": ({"-v", "--verbose", "--foreground", "--preserve-status"},
+                {"-s", "-k", "--signal", "--kill-after"}, 1),
+    "caffeinate": ({"-d", "-i", "-m", "-s", "-u"}, {"-t", "-w"}, 0),
+    "stdbuf": (set(), {"-i", "-o", "-e", "--input", "--output", "--error"}, 0),
+    "setsid": ({"-c", "-f", "-w", "--ctty", "--fork", "--wait"}, set(), 0),
+}
+# Programs that run another command with syntax or a PATH this planner does not model.
+_OPAQUE = {
+    "uvx", "pipx", "poetry", "conda", "sh", "dash", "ash", "ksh", "bash", "zsh", "fish", "cmd", "pwsh",
+    "powershell", "sudo", "doas", "run0", "xargs", "exec", "command", "arch", "ionice", "taskset", "chrt",
+    "flock", "script", "sandbox-exec", "xcrun", "busybox", "toybox", "systemd-run", "firejail", "unbuffer",
+    "rlwrap", "watch", "open", "osascript", "launchctl", "chroot", "nsenter", "unshare", "su", "runuser",
+}
+
+
+def _launcher_command(program, args):
+    """Return the command a supported launcher runs, or None when its operands are uncertain."""
+    flags, valued, operands = _LAUNCHERS[program]
+    for arg in args:
+        if arg == "--":
+            arg = next(args, None)
+            if arg is None:
+                return None
+        elif arg.startswith("-") and arg != "-":
+            option, equals, _ = arg.partition("=")
+            if arg in flags or (program == "nice" and re.fullmatch(r"-\d+", arg)):
+                continue
+            if option.startswith("--") and option in valued and equals:
+                continue
+            if arg in valued:
+                if next(args, None) is None:
+                    return None
+                continue
+            if not arg.startswith("--") and arg[:2] in valued:
+                continue
+            return None
+        if operands:
+            operands -= 1
+            continue
+        return arg or None
+    return None
+
+
+def _names_program(arg, cwd, search):
+    """True when an argument can name a runnable program: delegation needs its identity."""
+    if not arg or arg.startswith("-"):
+        return False
+    if not cwd.is_absolute() and arg.startswith(("./", "../", ".\\", "..\\")):
+        return True
+    try:
+        return _resolve_program(arg, cwd, search) is not None
+    except (OSError, RuntimeError, ValueError):
+        return True
 
 
 def _program_name(path):
@@ -374,14 +453,19 @@ def _server_invocation(command, arguments, cwd, env):
             return True
         invoked_as = _program_name(command)
         program = _program_name(str(file)) if file else invoked_as
-        if invoked_as in {"env", "uv"} and invoked_as != program:
+        if (invoked_as in {"env", "uv"} or invoked_as in _LAUNCHERS) and invoked_as != program:
             # Multicall binaries can dispatch by argv[0]. A positive inner
             # identity preserves policy. An uncertain wrapper cannot clear it.
             program = invoked_as
             wrappers_resolved = False
-        if program not in {"env", "uv"}:
+        if program not in {"env", "uv"} and program not in _LAUNCHERS:
             break
         wrappers_resolved &= file is not None
+        if program in _LAUNCHERS:
+            command = _launcher_command(program, args)
+            if command is None:
+                return None
+            continue
         if program == "uv":
             if next(args, None) != "run":
                 return None
@@ -422,11 +506,14 @@ def _server_invocation(command, arguments, cwd, env):
         identity = _script_identity(command, cwd, search)
         if search is None and identity is False:
             return False if wrappers_resolved else None
-    elif program in {"uvx", "pipx", "poetry", "conda", "sh", "dash", "ash", "ksh", "bash", "zsh", "fish", "cmd", "pwsh", "powershell"}:
+    elif program in _OPAQUE:
         return None
     else:
-        if any(arg in _MODULES or _declared_server(arg) for arg in args):
-            return None
+        # An unrecognised program may itself be a launcher. An operand naming a
+        # runnable program leaves the effective command unknown.
+        for arg in args:
+            if arg in _MODULES or _declared_server(arg) or _names_program(arg, cwd, search):
+                return None
         identity = False
     if identity is False and (file is None or not wrappers_resolved):
         return None
@@ -512,8 +599,8 @@ def _upsert_toml(existing: str) -> str:
             raise InstallError("mcp_servers must be a table.")
         if _has_server_policy(servers, expected):
             return existing
-        servers["jev-brain"] = {"command": "jev-brain-mcp", "args": []}
-        proposed = existing + ("\n" if existing else "") + _TOML_BLOCK
+        servers["jev-brain"] = {"command": server_command(), "args": []}
+        proposed = existing + ("\n" if existing else "") + _toml_block()
         if tomllib.loads(proposed) != expected:
             raise InstallError("Could not verify the proposed MCP server table.")
         return proposed

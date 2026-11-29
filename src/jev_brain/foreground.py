@@ -89,6 +89,66 @@ def _bundle_id(pid):
         _function(objc, "objc_autoreleasePoolPop", None, ptr)(pool)
 
 
+SECURITY = "/System/Library/Frameworks/Security.framework/Security"
+
+
+def signing_requirement(bundle):
+    """Apple's signer anchor plus the expected signing identifier (TN2206 lists them as separate clauses)."""
+    if bundle not in NATIVE:
+        raise ValueError("No signing requirement for this application.")
+    return f'anchor apple and identifier "{bundle}"'
+
+
+def code_signed(pid, bundle):
+    """True only when the running code of `pid` satisfies the Apple requirement for `bundle`."""
+    return satisfies(pid, signing_requirement(bundle))
+
+
+def satisfies(pid, requirement_text):
+    """Check the running code of `pid` in-process against a code-signing requirement."""
+    requirement_text = requirement_text.encode("utf-8")
+    sec, cf = C.CDLL(SECURITY), C.CDLL(CF)
+    ptr = C.c_void_p
+    release = _function(cf, "CFRelease", None, ptr)
+    new_string = _function(cf, "CFStringCreateWithCString", ptr, ptr, C.c_char_p, C.c_uint32)
+    new_number = _function(cf, "CFNumberCreate", ptr, ptr, C.c_long, C.c_void_p)
+    new_dict = _function(cf, "CFDictionaryCreate", ptr, ptr, C.POINTER(ptr), C.POINTER(ptr), C.c_long, ptr, ptr)
+    guest = _function(sec, "SecCodeCopyGuestWithAttributes", C.c_int32, ptr, ptr, C.c_uint32, C.POINTER(ptr))
+    requirement = _function(sec, "SecRequirementCreateWithString", C.c_int32, ptr, C.c_uint32, C.POINTER(ptr))
+    validity = _function(sec, "SecCodeCheckValidity", C.c_int32, ptr, C.c_uint32, ptr)
+    pid_key = ptr.in_dll(sec, "kSecGuestAttributePid")
+    key_callbacks = C.cast(C.byref(C.c_char.in_dll(cf, "kCFTypeDictionaryKeyCallBacks")), ptr)
+    value_callbacks = C.cast(C.byref(C.c_char.in_dll(cf, "kCFTypeDictionaryValueCallBacks")), ptr)
+    with ExitStack() as refs:
+        def owned(ref):
+            if not ref:
+                raise OSError("Could not verify the application's code signature.")
+            refs.callback(release, ref)
+            return ref
+
+        number = C.c_int32(pid)
+        value = owned(new_number(None, 3, C.byref(number)))  # kCFNumberSInt32Type
+        keys, values = (ptr * 1)(pid_key.value), (ptr * 1)(value)
+        attributes = owned(new_dict(None, keys, values, 1, key_callbacks, value_callbacks))
+        code, compiled = ptr(), ptr()
+        if guest(None, attributes, 0, C.byref(code)) != 0:
+            return False
+        owned(code.value)
+        text = owned(new_string(None, requirement_text, 0x08000100))
+        if requirement(text, 0, C.byref(compiled)) != 0:
+            return False
+        owned(compiled.value)
+        return validity(code, 0, compiled) == 0
+
+
+def _identify(pid):
+    """Bundle identifier of `pid`, refused for an allowlisted bundle whose signer is not Apple."""
+    bundle = _bundle_id(pid)
+    if bundle in NATIVE and not code_signed(pid, bundle):
+        raise OSError("The front application is not the Apple-signed app its bundle names.")
+    return bundle
+
+
 class TargetUnavailable(ValueError):
     def __init__(self, outcome="low confidence"):
         super().__init__(outcome)
@@ -206,7 +266,7 @@ def _read(approved=None, label=None, deadline=None):
             raise OSError("Could not identify the front window or focused control.")
         observed = Window(
             string(attr(app, "AXTitle")), string(attr(window, "AXTitle")), string(attr(window, "AXDocument")),
-            string(attr(field, "AXRole")), _bundle_id(pid.value), pid.value, string(attr(field, "AXSubrole")),
+            string(attr(field, "AXRole")), _identify(pid.value), pid.value, string(attr(field, "AXSubrole")),
             string(attr(field, "AXTitle")), string(attr(field, "AXPlaceholderValue")),
             string(attr(field, "AXDescription")),
         )

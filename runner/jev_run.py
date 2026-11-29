@@ -106,11 +106,22 @@ def perform(args, mac, result, approval, *, read_revision=None):
             if mac._ax_attr(system, "AXFocusedApplication") != app_ref:
                 check_front()
                 raise foreground.TargetUnavailable("wrong window")
-        mac.check_abort()
+        stop_check()
         latest = read_revision() if read_revision is not None else None
         if type(revision) is not int or type(latest) is not int or latest != revision:
             raise foreground.TargetUnavailable("unverifiable input")
         return actual_label
+
+    def stop_check():
+        # The pinned backend raises its own Abort at the abort corner. That is an
+        # operator stop, not a backend failure.
+        abort = getattr(mac, "Abort", None)
+        if not (isinstance(abort, type) and issubclass(abort, BaseException)):
+            return mac.check_abort()
+        try:
+            return mac.check_abort()
+        except abort as exc:
+            raise foreground.TargetUnavailable("stopped") from exc
 
     try:
         if args.target:
@@ -125,7 +136,7 @@ def perform(args, mac, result, approval, *, read_revision=None):
         else:
             return "refused" if args.act else "dry run"
         if args.act:
-            mac.check_abort()
+            stop_check()
         check_front()
         check_owner(ref)
         if not args.act:

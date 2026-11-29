@@ -131,6 +131,7 @@ class ParentReviewTests(unittest.TestCase):
         with patch.object(foreground.C, "CDLL", return_value=object()), \
                 patch.object(foreground, "_function", side_effect=native.function), \
                 patch.object(foreground, "_bundle_id", return_value=self.front.bundle), \
+                patch.object(foreground, "code_signed", return_value=True), \
                 patch.object(foreground, "sys", SimpleNamespace(platform="darwin")):
             for act in (True, False):
                 with self.subTest(act=act):
@@ -239,7 +240,7 @@ class ConfigReviewTests(unittest.TestCase):
         docs = {"cwd": str(directory), "command": "indexer", "args": ["systemone"], "env": {"TOOL": "jev-brain-mcp"}}
         original = {"mcpServers": {"docs": docs}}
         updated = json.loads(install._upsert_json(json.dumps(original)))
-        self.assertEqual(updated["mcpServers"], {"docs": docs, "jev-brain": install._SERVER})
+        self.assertEqual(updated["mcpServers"], {"docs": docs, "jev-brain": install._server_entry()})
         original = f'[mcp_servers.docs]\ncwd={json.dumps(str(directory))}\ncommand="indexer"\nargs=["systemone"]\n'
         self.assertIn("jev-brain", tomllib.loads(install._upsert_toml(original))["mcp_servers"])
 

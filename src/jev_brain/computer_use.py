@@ -132,7 +132,7 @@ MAX_OUTPUT = 65536
 MAX_FIELD = 4096
 OUTCOMES = {"done", "dry run", "target clicked", "text typed", "target not clicked", "text not typed",
             "text unconfirmed", "input unconfirmed", "sensitive", "wrong window", "low confidence", "target not found",
-            "stalled", "refused", "unverifiable input", "runner error"}
+            "stalled", "refused", "unverifiable input", "stopped", "runner error"}
 
 
 def _remaining(deadline):
@@ -334,6 +334,9 @@ def _run(argv, body, deadline, text, approval):
         body.update(outcome=outcome, steps=steps, confidence=confidence, clicked=clicked, typed=typed)
         if outcome == "runner error":
             body["error"] = f"jev-run could not complete the backend call. {SETUP}"
+        if outcome == "stopped":
+            body["error"] = "The operator stopped input at the abort corner. Nothing was typed or pressed."
+            return 2
         if outcome == "unverifiable input":
             body["error"] = "The backend cannot verify a consistent foreground, control and operator stop before input."
             return 2
@@ -360,8 +363,13 @@ def backend_command():
 
 
 def _executor():
+    # A jev-run on the client's PATH is a deliberate choice and wins. Otherwise use
+    # the bundled runner installed beside this server, e.g. a GUI client's short PATH.
     executable = shutil.which("jev-run")
     if not executable:
+        bundled = Path(sysconfig.get_path("scripts")) / ("jev-run.exe" if os.name == "nt" else "jev-run")
+        if bundled.is_file() and importlib.util.find_spec("jev_run") is not None:
+            return backend_command()
         raise UseRefused(f"jev-run is not on PATH. Nothing was run. {SETUP}")
     path = Path(executable)
     if path.suffix.lower() in (".cmd", ".bat"):

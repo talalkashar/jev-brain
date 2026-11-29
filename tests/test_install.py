@@ -11,6 +11,7 @@ from pathlib import Path
 
 import srcpath  # side effect: put src/ on sys.path
 from test_cli import _env, _run
+from jev_brain import install
 
 class InstallCommandTests(unittest.TestCase):
     def setUp(self):
@@ -57,13 +58,13 @@ class InstallCommandTests(unittest.TestCase):
         claude = json.loads((self.home / ".claude.json").read_text(encoding="utf-8"))
         self.assertEqual(claude["userID"], "kept")
         self.assertEqual(claude["mcpServers"]["other"]["command"], "keep")
-        self.assertEqual(claude["mcpServers"]["jev-brain"]["command"], "jev-brain-mcp")
+        self.assertEqual(claude["mcpServers"]["jev-brain"]["command"], install.server_command())
         self.assertEqual(claude["mcpServers"]["jev-brain"]["args"], [])
         self.assertEqual(claude["mcpServers"]["jev-brain"]["type"], "stdio")
 
         cursor = json.loads((self.home / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
         self.assertEqual(cursor["mcpServers"]["other"]["url"], "http://127.0.0.1:9")
-        self.assertEqual(cursor["mcpServers"]["jev-brain"]["command"], "jev-brain-mcp")
+        self.assertEqual(cursor["mcpServers"]["jev-brain"]["command"], install.server_command())
 
         codex = (self.home / ".codex" / "config.toml").read_text(encoding="utf-8")
         self.assertIn('[mcp_servers.other]\ncommand = "keep"', codex)
@@ -91,7 +92,7 @@ class InstallCommandTests(unittest.TestCase):
         self.assertFalse((self.home / ".claude.json").exists())
         self.assertFalse((self.home / ".codex" / "config.toml").exists())
         data = json.loads(written.read_text(encoding="utf-8"))
-        self.assertEqual(data["mcpServers"]["jev-brain"]["command"], "jev-brain-mcp")
+        self.assertEqual(data["mcpServers"]["jev-brain"]["command"], install.server_command())
 
     def test_invalid_json_exits_2_and_leaves_bytes_unchanged(self):
         path = self.home / ".claude.json"
