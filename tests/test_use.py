@@ -214,3 +214,18 @@ class SurfaceListTests(unittest.TestCase):
                                 ("Calendar", "show next week"), ("System Settings", "turn on dark mode")):
             with self.subTest(target=target):
                 self.assertIsNone(sensitive_surface(target, request))
+
+    def test_common_names_inside_longer_words_are_refused(self):
+        from systemone.computer_use import sensitive_surface
+
+        cases = {
+            "banking": ("bankofamerica.com", "BofA", "Amex", "American Express", "americanexpress.com"),
+            "mail": ("Gmail", "hotmail.com", "ProtonMail"),
+            "messages": ("Messages", "Messenger", "send a message"),
+            "password managers": ("passwords", "type the password", "Password field"),
+            "login or MFA": ("Google Authenticator", "authenticator", "Okta"),
+        }
+        for name, phrases in cases.items():
+            for phrase in phrases:
+                with self.subTest(phrase=phrase):
+                    self.assertEqual(sensitive_surface("Safari", phrase), name)

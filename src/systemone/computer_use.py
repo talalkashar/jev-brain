@@ -26,18 +26,18 @@ _SURFACES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "banking",
         re.compile(
-            r"\b(bank|banking|credit\s+card|debit\s+card|bank\s+of\s+america|chase|wells\s*fargo|capital\s*one|"
-            r"citi\s*bank|navy\s+federal|paypal|venmo|zelle|cash\s+app|wallet|robinhood|coinbase|fidelity|"
+            r"\b(bank|banking|credit\s+card|debit\s+card|bank\s*of\s*america|bofa|amex|american\s*express|chase|"
+            r"wells\s*fargo|capital\s*one|citi\s*bank|navy\s+federal|paypal|venmo|zelle|cash\s+app|wallet|robinhood|coinbase|fidelity|"
             r"schwab|vanguard)\b",
             re.I,
         ),
     ),
-    ("mail", re.compile(r"\b(mail|e-mail|email|gmail|outlook)\b", re.I)),
-    ("messages", re.compile(r"\b(messages|imessage|sms|signal|whatsapp|telegram)\b", re.I)),
+    ("mail", re.compile(r"\b(\w*mail|e-mail|email|gmail|outlook)\b", re.I)),
+    ("messages", re.compile(r"\b(messag(?:e|es|ing)|messenger|imessage|sms|signal|whatsapp|telegram)\b", re.I)),
     (
         "password managers",
         re.compile(
-            r"\b(password\s+managers?|passwords|1password|bitwarden|lastpass|keychain|dashlane)\b", re.I
+            r"\b(password\s+managers?|passwords?|1password|bitwarden|lastpass|keychain|dashlane)\b", re.I
         ),
     ),
     (
@@ -60,7 +60,7 @@ _SURFACES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "login or MFA",
         re.compile(
-            r"\b(mfa|2fa|two-factor|multi-factor|one-time\s+code|verification\s+code|duo\s+security|"
+            r"\b(mfa|2fa|two-factor|multi-factor|one-time\s+code|verification\s+code|duo\s+security|authenticator|okta|"
             r"log\s*in|login|sign[\s-]?in|accounts\.google)\b",
             re.I,
         ),
