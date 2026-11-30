@@ -92,15 +92,29 @@ def _bundle_id(pid):
 SECURITY = "/System/Library/Frameworks/Security.framework/Security"
 
 
+# Apple ships these itself; third-party browsers are pinned to their developer's team identifier.
+APPLE_BROWSERS = frozenset({"com.apple.Safari", "com.apple.SafariTechnologyPreview"})
+BROWSER_TEAMS = {
+    "com.google.Chrome": "EQHXZ8M8AV", "com.google.Chrome.canary": "EQHXZ8M8AV",
+    "com.microsoft.edgemac": "UBF8T346G9", "com.brave.Browser": "KL8N8XSYF4",
+    "org.mozilla.firefox": "43AQ936H96", "org.mozilla.firefoxdeveloperedition": "43AQ936H96",
+    "org.mozilla.nightly": "43AQ936H96", "company.thebrowser.Browser": "S6N382Y83G",
+    "com.vivaldi.Vivaldi": "4XF3XNRN6Y",
+}  # org.chromium.Chromium has no stable signer, so it has no requirement and is refused.
+
+
 def signing_requirement(bundle):
-    """Apple's signer anchor plus the expected signing identifier (TN2206 lists them as separate clauses)."""
-    if bundle not in NATIVE:
-        raise ValueError("No signing requirement for this application.")
-    return f'anchor apple and identifier "{bundle}"'
+    """Signer anchor plus the expected signing identifier (TN2206 lists them as separate clauses)."""
+    if bundle in NATIVE or bundle in APPLE_BROWSERS:
+        return f'anchor apple and identifier "{bundle}"'
+    if bundle in BROWSER_TEAMS:
+        return (f'anchor apple generic and identifier "{bundle}" '
+                f'and certificate leaf[subject.OU] = "{BROWSER_TEAMS[bundle]}"')
+    raise ValueError("No signing requirement for this application.")
 
 
 def code_signed(pid, bundle):
-    """True only when the running code of `pid` satisfies the Apple requirement for `bundle`."""
+    """True only when the running code of `pid` satisfies the signing requirement for `bundle`."""
     return satisfies(pid, signing_requirement(bundle))
 
 
@@ -142,10 +156,15 @@ def satisfies(pid, requirement_text):
 
 
 def _identify(pid):
-    """Bundle identifier of `pid`, refused for an allowlisted bundle whose signer is not Apple."""
+    """Bundle identifier of `pid`, refused for an allowlisted bundle whose signer cannot be verified."""
     bundle = _bundle_id(pid)
-    if bundle in NATIVE and not code_signed(pid, bundle):
-        raise OSError("The front application is not the Apple-signed app its bundle names.")
+    if bundle in NATIVE or bundle in BROWSERS:
+        try:
+            signed = code_signed(pid, bundle)
+        except ValueError:  # Allowlisted without a known signer: fail closed.
+            signed = False
+        if not signed:
+            raise OSError("The front application is not the signed app its bundle names.")
     return bundle
 
 

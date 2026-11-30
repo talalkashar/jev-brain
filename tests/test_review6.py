@@ -216,6 +216,40 @@ class SignerTests(unittest.TestCase):
             self.assertEqual(foreground._identify(12), "com.apple.mail")
             verify.assert_not_called()
 
+    def test_every_browser_has_a_pinned_signer_or_is_refused(self):
+        for bundle in ("com.apple.Safari", "com.apple.SafariTechnologyPreview"):
+            self.assertEqual(foreground.signing_requirement(bundle), f'anchor apple and identifier "{bundle}"')
+        self.assertEqual(foreground.signing_requirement("com.google.Chrome"),
+                         'anchor apple generic and identifier "com.google.Chrome" '
+                         'and certificate leaf[subject.OU] = "EQHXZ8M8AV"')
+        for bundle in foreground.BROWSERS - foreground.APPLE_BROWSERS - {"org.chromium.Chromium"}:
+            requirement = foreground.signing_requirement(bundle)
+            self.assertTrue(requirement.startswith(f'anchor apple generic and identifier "{bundle}" and '))
+            self.assertRegex(requirement, r'certificate leaf\[subject\.OU\] = "[0-9A-Z]{10}"$')
+        with self.assertRaises(ValueError):
+            foreground.signing_requirement("org.chromium.Chromium")
+
+    def test_browser_bundle_name_alone_is_refused(self):
+        for bundle in foreground.BROWSERS:
+            with self.subTest(bundle=bundle), patch.object(foreground, "_bundle_id", return_value=bundle):
+                with patch.object(foreground, "satisfies", return_value=False) as verify:
+                    with self.assertRaises(OSError):
+                        foreground._identify(12)
+                with patch.object(foreground, "satisfies", return_value=True) as verify:
+                    if bundle == "org.chromium.Chromium":
+                        with self.assertRaises(OSError):
+                            foreground._identify(12)
+                        verify.assert_not_called()
+                    else:
+                        self.assertEqual(foreground._identify(12), bundle)
+                        verify.assert_called_once_with(12, foreground.signing_requirement(bundle))
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS code signing")
+    def test_impostor_with_browser_bundle_fails_real_verifier(self):
+        # This interpreter is not Google-signed, so it must not pass as Chrome.
+        self.assertFalse(foreground.code_signed(os.getpid(), "com.google.Chrome"))
+        self.assertFalse(foreground.code_signed(os.getpid(), "com.apple.Safari"))
+
     @unittest.skipUnless(sys.platform == "darwin", "macOS code signing")
     def test_in_process_verifier_positive_and_negative(self):
         # Read-only Security framework checks. No window, input or screen access.
