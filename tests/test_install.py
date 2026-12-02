@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -117,6 +118,78 @@ class InstallCommandTests(unittest.TestCase):
         self.assertFalse((self.home / ".codex" / "config.toml").exists())
         data = json.loads(written.read_text(encoding="utf-8"))
         self.assertEqual(data["mcpServers"]["systemone"]["command"], "systemone-mcp")
+
+    def test_codex_preserves_similarly_named_servers_and_replaces_only_systemone(self):
+        siblings = {
+            "systemone2": '[mcp_servers.systemone2]\ncommand = "keep-two"\n\n'
+            '[mcp_servers.systemone2.env]\nVALUE = "two"\n\n',
+            "systemone-dev": '[mcp_servers.systemone-dev]\ncommand = "keep-dev"\n\n'
+            '[mcp_servers.systemone-dev.env]\nVALUE = "dev"\n\n',
+        }
+        old = '[mcp_servers.systemone]\ncommand = "stale"\nargs = ["stale"]\n\n'
+        old += '[mcp_servers.systemone.env]\nVALUE = "stale"\n\n'
+        path = self.home / ".codex" / "config.toml"
+        path.parent.mkdir()
+        for before, after in (("systemone2", "systemone-dev"), ("systemone-dev", "systemone2")):
+            with self.subTest(before=before, after=after):
+                original = 'model = "kept"\n\n' + siblings[before] + old + siblings[after]
+                path.write_text(original, encoding="utf-8")
+                result = _run(["install", "--agent", "codex", "--yes"], env=self._child_env())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self._assert_targeted_temp_home(result.stdout)
+                text = path.read_text(encoding="utf-8")
+                updated = tomllib.loads(text)
+                seeded = tomllib.loads(original)
+                self.assertEqual(updated["model"], "kept")
+                for name, block in siblings.items():
+                    self.assertIn(block.rstrip(), text)
+                    self.assertEqual(updated["mcp_servers"][name], seeded["mcp_servers"][name])
+                self.assertEqual(updated["mcp_servers"]["systemone"], {"command": "systemone-mcp", "args": []})
+                self.assertEqual(text.count("[mcp_servers.systemone]"), 1)
+                self.assertNotIn("stale", text)
+
+                first = path.read_bytes()
+                result = _run(["install", "--agent", "codex", "--yes"], env=self._child_env())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(path.read_bytes(), first)
+
+    def test_codex_ignores_table_header_inside_multiline_string(self):
+        path = self.home / ".codex" / "config.toml"
+        path.parent.mkdir()
+        path.write_text(
+            "[mcp_servers.systemone]\n"
+            'command = "old"\n'
+            "[mcp_servers.systemone.env]\n"
+            "CONFIG = '''\n"
+            "[mcp_servers.systemone-dev]\n"
+            "'''\n"
+            "[mcp_servers.calendar]\n"
+            'command = "keep"\n',
+            encoding="utf-8",
+        )
+        command = ["install", "--agent", "codex", "--yes"]
+        result = _run(command, env=self._child_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first = path.read_bytes()
+        self.assertEqual(tomllib.loads(first.decode("utf-8"))["mcp_servers"], {
+            "calendar": {"command": "keep"},
+            "systemone": {"command": "systemone-mcp", "args": []},
+        })
+        result = _run(command, env=self._child_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(path.read_bytes(), first)
+
+    def test_codex_conflicting_inline_table_leaves_files_untouched(self):
+        path = self.home / ".codex" / "config.toml"
+        path.parent.mkdir()
+        original = b'mcp_servers = { calendar = { command = "keep" } }\r\n'
+        path.write_bytes(original)
+        result = _run(["install", "--yes"], env=self._child_env())
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("not valid TOML", result.stderr)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse((self.home / ".claude.json").exists())
+        self.assertFalse((self.home / ".cursor").exists())
 
     def test_invalid_json_exits_2_and_leaves_bytes_unchanged(self):
         path = self.home / ".claude.json"
