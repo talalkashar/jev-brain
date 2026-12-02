@@ -9,13 +9,13 @@ from __future__ import annotations
 import json
 import os
 import stat
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
 AGENTS = ("claude-code", "cursor", "codex")
 
 _SERVER = {"type": "stdio", "command": "systemone-mcp", "args": []}
-_TOML_HEADER = "[mcp_servers.systemone]"
 _TOML_BLOCK = '[mcp_servers.systemone]\ncommand = "systemone-mcp"\nargs = []\n'
 
 
@@ -198,24 +198,38 @@ def _upsert_json(existing: str | None) -> str:
 
 
 def _upsert_toml(existing: str) -> str:
+    _validate_toml(existing)
     kept: list[str] = []
-    lines = existing.splitlines(keepends=True)
-    index = 0
-    while index < len(lines):
-        header = lines[index].strip()
-        if header == _TOML_HEADER or header.startswith("[mcp_servers.systemone."):
-            index += 1
-            while index < len(lines) and not _next_table(lines[index]):
-                index += 1
+    lines = existing.split("\n")
+    start = 0
+    keep = True
+    for index, line in enumerate(lines):
+        if not line.lstrip(" \t").startswith("["):
             continue
-        kept.append(lines[index])
-        index += 1
-    text = "".join(kept).rstrip()
+        try:
+            header = tomllib.loads(line)
+            # A real header follows a complete section. Inside an open string
+            # or array the preceding section cannot yet parse on its own.
+            tomllib.loads("\n".join(lines[start:index]))
+        except tomllib.TOMLDecodeError:
+            continue
+        if keep:
+            kept.extend(lines[start:index])
+        start = index
+        servers = header.get("mcp_servers")
+        keep = not (isinstance(servers, dict) and "systemone" in servers)
+    if keep:
+        kept.extend(lines[start:])
+    text = "\n".join(kept).rstrip()
     if text:
         text += "\n\n"
-    return text + _TOML_BLOCK
+    proposed = text + _TOML_BLOCK
+    _validate_toml(proposed)
+    return proposed
 
 
-def _next_table(line: str) -> bool:
-    stripped = line.strip()
-    return stripped.startswith("[") and not stripped.startswith("[mcp_servers.systemone")
+def _validate_toml(text: str) -> None:
+    try:
+        tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise InstallError(f"Codex config is not valid TOML: {exc}") from exc
