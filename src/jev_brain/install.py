@@ -265,16 +265,23 @@ def _project_configs(home: Path, agent: str, user_config: Path, existing: str | 
         profile = user_config.parent if os.environ.get("CLAUDE_CONFIG_DIR") else home / ".claude"
         yield profile / "settings.json"
     for directory in ancestors:
-        if directory == home and directory != cwd:
+        # On Windows the working directory can retain an 8.3 alias for home.
+        try:
+            at_home = directory.samefile(home)
+        except OSError as exc:
+            raise InstallError(
+                f"Review {directory} before installing. Cannot identify the home boundary. {exc}"
+            ) from exc
+        if at_home and directory != cwd:
             break
         if agent == "cursor":
-            if directory != home:
+            if not at_home:
                 yield directory / ".cursor/mcp.json"
         else:
             yield directory / ".mcp.json"
             yield directory / ".claude/settings.json"
             yield directory / ".claude/settings.local.json"
-        if directory == home or (directory / ".git").exists():
+        if at_home or (directory / ".git").exists():
             break
 
 

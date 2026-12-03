@@ -36,6 +36,15 @@ class InstallCommandTests(unittest.TestCase):
         self.assertEqual(reported.resolve(), self.home.resolve())
         self.assertNotEqual(reported.resolve(), Path.home().resolve())
 
+    def _assert_reviewed_path(self, stderr: str, expected: Path, *, prefix: str = "Review "):
+        message = stderr.strip()
+        self.assertTrue(message.startswith(prefix), message)
+        path, marker, _ = message.removeprefix(prefix).partition(" before installing.")
+        self.assertTrue(marker, message)
+        reported = Path(path)
+        self.assertTrue(reported.is_absolute() and reported.is_file(), message)
+        self.assertTrue(reported.samefile(expected), f"Expected a diagnostic for {expected}\n{message}")
+
     def test_without_yes_prints_the_change_and_writes_nothing(self):
         self._seed_existing()
         before = self._seed_bytes()
@@ -120,7 +129,7 @@ class InstallCommandTests(unittest.TestCase):
                         result = _run(["install", "--agent", "cursor", "--agent", "claude-code", *flags],
                                       cwd=nested, env=self._child_env())
                         self.assertEqual(result.returncode, 2, result.stdout)
-                        self.assertIn(str(path.resolve()), result.stderr)
+                        self._assert_reviewed_path(result.stderr, path)
                         self.assertNotIn("add jev-brain", result.stdout)
                         self.assertEqual(path.read_bytes(), original)
                         self.assertFalse((self.home / ".claude.json").exists())
@@ -148,7 +157,8 @@ class InstallCommandTests(unittest.TestCase):
         for flags in ([], ["--yes"]):
             result = _run([*args, *flags], cwd=project, env=env)
             self.assertEqual(result.returncode, 2, result.stdout)
-            self.assertIn(str(settings.resolve()), result.stderr)
+            self._assert_reviewed_path(result.stderr, settings)
+            self.assertIn("permissions.deny", result.stderr)
             self.assertFalse((self.home / ".cursor").exists())
             self.assertFalse((profile / ".claude.json").exists())
             self.assertFalse((self.home / ".claude.json").exists())
@@ -197,7 +207,7 @@ class InstallCommandTests(unittest.TestCase):
                     result = _run(["install", "--agent", "claude-code", "--agent", agent, *flags],
                                   cwd=nested, env=self._child_env())
                     self.assertEqual(result.returncode, 2, result.stdout)
-                    self.assertIn(str(path.resolve()), result.stderr)
+                    self._assert_reviewed_path(result.stderr, path)
                     self.assertNotIn("add jev-brain", result.stdout)
                     self.assertEqual(path.read_bytes(), original)
                     self.assertFalse((self.home / relative).exists())
@@ -234,7 +244,7 @@ class InstallCommandTests(unittest.TestCase):
                     layer.write_text("[malformed")
                 result = _run(["install", "--agent", "codex", "--yes"], cwd=nested, env=self._child_env())
                 self.assertEqual(result.returncode, 2, result.stdout)
-                self.assertIn(str(conflict.resolve()), result.stderr)
+                self._assert_reviewed_path(result.stderr, conflict)
                 self.assertEqual(config.read_text(), 'project_root_markers = [".hg"]')
             config.write_text("project_root_markers = []")
             result = _run(["install", "--agent", "codex", "--yes"], cwd=nested, env=self._child_env())
@@ -259,7 +269,8 @@ class InstallCommandTests(unittest.TestCase):
                 result = _run(["install", "--agent", "cursor", "--agent", "codex", *flags],
                               cwd=nested, env=env)
                 self.assertEqual(result.returncode, 2, result.stdout)
-                self.assertIn(str(diagnostic.resolve()), result.stderr)
+                prefix = "Review project_root_markers in " if diagnostic == config else "Review "
+                self._assert_reviewed_path(result.stderr, diagnostic, prefix=prefix)
                 self.assertFalse((self.home / ".cursor").exists())
                 self.assertEqual(config.read_text(), "project_root_markers = " + markers)
                 self.assertEqual(project_config.read_text(), '[mcp_servers.systemone]\nenabled = false')
