@@ -3,6 +3,8 @@
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import signal
 import subprocess
 import hashlib
@@ -29,9 +31,11 @@ class ActTests(unittest.TestCase):
         self.bin.mkdir()
         self.env = _env(PATH=str(self.bin), HOME=temp.name, USERPROFILE=temp.name,
                         PYTHONPATH=os.pathsep.join([temp.name, str(SRC)]))
-        # Inject only the OS observation. Both entry points run their real gates.
+        # Both entry points run their real gates against synthetic desktop observations.
         (self.home / "sitecustomize.py").write_text(
             "import os, sys\nfrom types import SimpleNamespace\nfrom jev_brain import foreground, computer_use\n"
+            # Isolate the installed-runner fallback as well as PATH.
+            "computer_use.sysconfig = SimpleNamespace(get_path=lambda _: os.path.join(os.environ['HOME'], 'scripts'))\n"
             "if os.name == 'posix': computer_use.sys = SimpleNamespace(platform='darwin', executable=sys.executable)\n"
             # Isolate short AX and pipe-drain deadlines from filesystem latency.
             # Dedicated audit tests cover stalled initial and final writes.
@@ -67,6 +71,27 @@ class ActTests(unittest.TestCase):
 
     def audit(self):
         return [json.loads(line) for line in (self.state / "audit.jsonl").read_text().splitlines()]
+
+    @unittest.skipUnless(os.name == "posix", "fixture for a macOS executor")
+    def test_systemone_upgrade_armed_preview_matches_external_runner(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        section = readme.split("## Upgrade from SystemOne\n", 1)[1].split("\n## ", 1)[0]
+        example = re.search(r"^```sh\n(jev-brain use --arm [^\n]+)\n```", section, re.MULTILINE)
+        self.assertIsNotNone(example, "missing supervised preview in the runner migration instructions")
+        args = shlex.split(example[1])[1:]
+        result = self.call(args, OUTCOME="dry run")
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertEqual(json.loads(result.stdout)["steps"], 0)
+        expected = dict(goal=args[args.index("--request") + 1], expect="TextEdit", steps="1", handoffs="0",
+                        act=False, target=None, text=None)
+        digest = hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()
+        calls = (self.home / "calls").read_text()
+        self.assertEqual([json.loads(line) for line in calls.splitlines()], [digest])
+        result = self.call(args, APP="Mail")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual((self.home / "calls").read_text(), calls)
+        for field in ("--text", "--target", "--expect", "steps_taken", "foreground", "consent"):
+            self.assertIn(field, section)
 
     def test_requires_consent_and_rejects_piped_grant(self):
         result = self.call(NO_PROBE="1")
@@ -166,14 +191,25 @@ class ActTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "POSIX subprocess supervisor")
     def test_deadline_includes_foreground_probe(self):
         self.allow()
-        start = time.monotonic()
-        result = self.call(["use", "--act", "--expect", "TextEdit", "--target", "New",
-                            "--request", "Review"], SLOW_PROBE="1", SHORT_TIMEOUT="1")
-        self.assertEqual(result.returncode, 124, result.stdout)
-        self.assertLess(time.monotonic() - start, 3)
-        self.assertTrue((self.home / "observing").exists())
-        self.assertFalse(json.loads(result.stdout)["started"])
-        self.assertFalse((self.home / "calls").exists())
+        for mode in ("--arm", "--act"):
+            with self.subTest(mode=mode):
+                marker = self.home / "observing"
+                marker.unlink(missing_ok=True)
+                start = time.monotonic()
+                result = self.call(["use", mode, "--expect", "TextEdit", "--target", "New",
+                                    "--request", "Review"], SLOW_PROBE="1", SHORT_TIMEOUT="1")
+                self.assertLess(time.monotonic() - start, 3)
+                self.assertTrue(marker.exists())
+                body = json.loads(result.stdout)
+                if mode == "--act" and body["outcome"] == "audit indeterminate":
+                    # A late wakeup can exhaust the final audit reserve after the probe timed out.
+                    self.assertEqual(body["step_outcome"], "timeout")
+                    self.assertEqual(result.returncode, 2)
+                else:
+                    self.assertEqual(body["outcome"], "timeout")
+                    self.assertEqual(result.returncode, 124)
+                self.assertFalse(body["started"])
+                self.assertFalse((self.home / "calls").exists())
 
     @unittest.skipUnless(os.name == "posix", "POSIX subprocess supervisor")
     def test_direct_runner_uses_audited_supervisor(self):

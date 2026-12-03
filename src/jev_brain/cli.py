@@ -4,14 +4,12 @@ import argparse
 import importlib.util
 import json
 import os
-import shutil
 import sys
-import sysconfig
 from pathlib import Path
 
 from jev_brain import __version__, foreground, local
 from jev_brain.client import JevBrainClient, JevBrainError
-from jev_brain.computer_use import SETUP, UseRefused, perform
+from jev_brain.computer_use import SETUP, UseRefused, discover_runner, perform
 from jev_brain.engine import MockEngine
 from jev_brain.install import AGENTS, InstallError, apply_install, plan_install
 from jev_brain.questions import QUESTION_TYPES, validate_questions, validate_state
@@ -224,10 +222,12 @@ def _consent() -> int:
 
 def _doctor() -> int:
     print(f"Python {sys.version.split()[0]} (requires 3.11+)")
-    runner = shutil.which("jev-run")
+    try:
+        runner, bundled = discover_runner()
+    except UseRefused as exc:
+        print(f"jev-run: {exc}")
+        return 1
     print(f"jev-run: {runner or 'missing. ' + SETUP}")
-    bundled = (runner and Path(runner).parent.resolve() == Path(sysconfig.get_path("scripts")).resolve()
-               and importlib.util.find_spec("jev_run") is not None)
     backend = True
     if bundled:
         backend = importlib.util.find_spec("typesafe_computer_use") is not None

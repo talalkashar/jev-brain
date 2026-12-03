@@ -39,14 +39,14 @@ _SURFACES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "banking",
         re.compile(
-            r"\b(bank|banking|credit\s+card|debit\s+card|bank\s*of\s*america|onlinebanking|chase|wells\s*fargo|capital\s*one|"
+            r"\b(bank|banking|credit\s+card|debit\s+card|bank\s*of\s*america|onlinebanking|amex|american\s*express|chase|wells\s*fargo|capital\s*one|"
             r"citi\s*bank|navy\s+federal|paypal|venmo|zelle|cash\s+app|wallet|robinhood|coinbase|fidelity|"
             r"schwab|vanguard|hsbc|barclays|santander|monzo|revolut|wise|usbank|citibank|bofa)\b",
             re.I,
         ),
     ),
-    ("mail", re.compile(r"\b(mail|e-mail|email|gmail|outlook|thunderbird|webmail|spark|fastmail|proton\s?mail|tuta(?:nota)?|airmail|postbox|hotmail|courriel)\b", re.I)),
-    ("messages", re.compile(r"\b(messages|imessage|sms|signal|whatsapp|telegram|messenger|discord|slack|wechat|viber|teams)\b", re.I)),
+    ("mail", re.compile(r"\b(\w*mail|e-mail|outlook|thunderbird|webmail|spark|fastmail|proton\s?mail|tuta(?:nota)?|airmail|postbox|hotmail|courriel)\b", re.I)),
+    ("messages", re.compile(r"\b(messag(?:e|es|ing)|imessage|sms|signal|whatsapp|telegram|messenger|discord|slack|wechat|viber|teams)\b", re.I)),
     (
         "password managers",
         re.compile(
@@ -73,7 +73,7 @@ _SURFACES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "login or MFA",
         re.compile(
-            r"\b(mfa|2fa|two-factor|multi-factor|one[- ]time\s+(?:code|password)|passcode|otp|verification\s+code|duo\s+security|"
+            r"\b(mfa|2fa|two-factor|multi-factor|one[- ]time\s+(?:code|password)|passcode|otp|verification\s+code|duo\s+security|authenticator|okta|"
             r"connexion|anmelden|iniciar sesión|登录|mot de passe|log[\s-]*in|login|sign[\s-]?in|accounts\.google)\b",
             re.I,
         ),
@@ -362,22 +362,29 @@ def backend_command():
     return [sys.executable, "-I", "-c", "from jev_run import _backend; raise SystemExit(_backend())"]
 
 
-def _executor():
-    # A jev-run on the client's PATH is a deliberate choice and wins. Otherwise use
-    # the bundled runner installed beside this server, e.g. a GUI client's short PATH.
+def discover_runner() -> tuple[str | None, bool]:
+    """Return the runner path and whether it uses the installed Python backend."""
     executable = shutil.which("jev-run")
-    if not executable:
-        bundled = Path(sysconfig.get_path("scripts")) / ("jev-run.exe" if os.name == "nt" else "jev-run")
-        if bundled.is_file() and importlib.util.find_spec("jev_run") is not None:
-            return backend_command()
+    scripts = Path(sysconfig.get_path("scripts"))
+    if executable:
+        path = Path(executable)
+        if path.suffix.lower() in (".cmd", ".bat"):
+            raise UseRefused("A batch file cannot be used as an executor.")
+        bundled = path.parent.resolve() == scripts.resolve() and importlib.util.find_spec("jev_run") is not None
+        return executable, bundled
+
+    # GUI clients may omit their own virtual environment from PATH.
+    path = scripts / ("jev-run.exe" if os.name == "nt" else "jev-run")
+    if path.is_file() and importlib.util.find_spec("jev_run") is not None:
+        return str(path), True
+    return None, False
+
+
+def _executor():
+    executable, bundled = discover_runner()
+    if executable is None:
         raise UseRefused(f"jev-run is not on PATH. Nothing was run. {SETUP}")
-    path = Path(executable)
-    if path.suffix.lower() in (".cmd", ".bat"):
-        raise UseRefused("A batch file cannot be used as an executor.")
-    if (path.parent.resolve() == Path(sysconfig.get_path("scripts")).resolve()
-            and importlib.util.find_spec("jev_run") is not None):
-        return backend_command()
-    return [executable]
+    return backend_command() if bundled else [executable]
 
 
 def fingerprint(value):

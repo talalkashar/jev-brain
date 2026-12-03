@@ -74,8 +74,8 @@ class DoctorTests(unittest.TestCase):
             self.assertEqual(foreground.permissions(), (True, False))
 
     def test_external_runner_screen_recording_is_informational(self):
-        with patch.object(sys, "platform", "darwin"), patch.object(cli.shutil, "which", return_value="/fake/jev-run"), \
-                patch.object(cli.sysconfig, "get_path", return_value="/venv/bin"), \
+        with patch.object(sys, "platform", "darwin"), patch.object(gate.shutil, "which", return_value="/fake/jev-run"), \
+                patch.object(gate.sysconfig, "get_path", return_value="/venv/bin"), \
                 patch.object(foreground, "permissions", return_value=(True, False)), \
                 patch.object(local, "consented", return_value=False), redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli._doctor(), 0)

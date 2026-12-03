@@ -1,16 +1,25 @@
 # jev-brain
 
-Give your agent one way to operate a Mac. Claude, Codex, Grok, or another caller decides the goal and names one step. jev-brain checks the request. With your consent, a trusted external `jev-run` can carry out the step. The bundled macOS adapter supports preview and currently refuses live presses and writes. The agent reads the result and decides what comes next.
-
-```text
-Your agent ── one step ──► jev-brain ── guarded request ──► jev-run ──► Mac
-    ▲                                                          │
-    └────────────── outcome, action, confidence, steps ─────────┘
-```
+Preview a desktop step your agent proposes. With a compatible external runner and your consent, jev-brain can also carry out one step on a Mac.
 
 ## 60-second quick start
 
-Preview a step from a clone. You need Python 3.11+ for the CLI. Use Python 3.12+ if you also want the optional Mac runner.
+With Git and uv installed, try a Notes preview.
+
+```sh
+uvx --from git+https://github.com/talalkashar/jev-brain \
+  jev-brain use --target Notes --request "Count the open Notes windows"
+```
+
+Look for `"mode": "dry-run"` and `"started": false`. Notes can be closed. The CLI checks the request locally without starting a runner or counting windows.
+
+<img src="docs/preview.png" width="480" alt="Notes returns a dry run with exit 0. Mail is refused with exit 2.">
+
+## Install the CLI
+
+For an existing SystemOne installation, follow the [upgrade steps](#upgrade-from-systemone).
+
+Preview a step from a fresh clone. You need Python 3.11+ for the CLI. Use Python 3.12+ if you also want the optional Mac runner.
 
 ```sh
 git clone https://github.com/talalkashar/jev-brain.git
@@ -21,7 +30,42 @@ python -m pip install -e .
 jev-brain use --target Notes --request "Count the open Notes windows"
 ```
 
-Look for `"mode": "dry-run"` and `"started": false`. The preview checks the handoff locally. It leaves Notes alone and returns no window count. It needs no account, desktop permissions, or model access.
+On Windows PowerShell, after cloning and entering the checkout, run
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\jev-brain.exe use --target Notes --request "Count the open Notes windows"
+```
+
+Run `python3 examples/preview.py` to reproduce both outcomes. [Runnable examples](examples/README.md) · [Client configuration](docs/clients.md) · [SystemOne skill](src/systemone/skill/SKILL.md) · [Changelog](CHANGELOG.md)
+
+```text
+Your agent ── one step ──► jev-brain ── guarded request ──► jev-run ──► Mac
+    ▲                                                          │
+    └────────────── outcome, action, confidence, steps ─────────┘
+```
+
+## Upgrade from SystemOne
+
+Use the **same Python environment** your existing MCP registration launches. From the updated checkout, run these commands with that environment’s Python. This also repairs an environment where both distributions were already installed.
+
+```sh
+python -m pip uninstall systemone
+python -m pip install -e .
+```
+
+The old distribution owns the same module and console names, so remove it first. Restart the MCP client with its existing registration name, launcher and permissions. From outside the checkout, `python -m systemone.cli --version` and `systemone --version` should both print the jev-brain version. The legacy MCP launchers now offer `health`, `decide` and `use` under the existing server name.
+
+**If you used an external `jev-run` with SystemOne**, check it before your first `--arm`. Use `command -v jev-run` in the launch environment to identify the executable. Check its documentation or source and its preview tests. The old launcher sent the request as `--text` and the window as `--target`. The current launcher sends the goal as the first positional argument and the app as `--expect`, with `--steps 1 --handoffs 0`. A named control uses `--target`. Literal input uses `--text`. A compatible preview must make zero mutations, exit 0 and print a JSON object such as `{"outcome": "dry run", "steps_taken": 0}`. Update or replace a legacy runner before continuing if it lacks that contract.
+
+After confirming compatibility, try the supervised preview on macOS with a blank TextEdit document in the foreground. Run this from a caller that leaves TextEdit in front. The supervisor verifies the foreground before launching the runner.
+
+```sh
+jev-brain use --arm --target TextEdit --request "Inspect the empty document"
+```
+
+Look for `"outcome": "dry run"` and `"steps": 0`. Live input requires separate local consent and an explicit `--act`. [Guarded runner requirements](#install-the-macos-runner)
 
 ## Install the macOS runner
 
@@ -85,7 +129,7 @@ Run `jev-brain-mcp` as a stdio MCP server. Its `use` tool runs locally without a
 
 Omit `act` for a preview. Both MCP names return matching JSON in the text content and in `structuredContent` for a completed `use` call, including refusals. For example, an empty target sets `isError` to true and returns `outcome: "refused"`, `started: false`, zero steps and an explanation. Malformed tool arguments produce a JSON-RPC invalid-params error.
 
-Run `jev-brain install` for a summary of proposed changes to Claude Code, Cursor and Codex. Add `--yes` to apply them. Existing jev-brain and legacy systemone entries keep their name and settings, including disabled states. The installer checks the selected console command, Python module or package-qualified `mcp_server.py` script, including current and legacy absolute and relative paths under literal `env` and `uv run` wrappers and the command launchers `nice`, `nohup`, `time`, `timeout`, `caffeinate`, `stdbuf` and `setsid`. It resolves the program such a launcher runs. Another program whose argument names a runnable program requires manual review, because it may run that program. Arguments after a selected Python script or module belong to that application. The installer follows symlinks and compares hard-link identities using the entry’s working directory and PATH override, or the inherited search path. An unresolved executable, unknown relative base, wrapper-selected environment or opaque command can require manual review. The diagnostic names the entry. A conflicting MCP policy also produces a diagnostic. The installer also declines TOML layouts that cannot accept a verified new table. A new entry names the installed server by its absolute path, so a client started outside the activated virtual environment still finds it. That server uses the bundled `jev-run` installed beside it when the client’s `PATH` has none. A `jev-run` on the client’s `PATH` is used instead.
+From the project where you use the client, run `jev-brain install` for a summary of proposed changes to Claude Code, Cursor and Codex. Add `--yes` to apply them. Existing jev-brain and legacy systemone entries keep their name and settings, including disabled states. The installer checks the selected console command, Python module or package-qualified `mcp_server.py` script, including current and legacy absolute and relative paths under literal `env` and `uv run` wrappers and the command launchers `nice`, `nohup`, `time`, `timeout`, `caffeinate`, `stdbuf` and `setsid`. It resolves the program such a launcher runs. Another program whose argument names a runnable program requires manual review, because it may run that program. Arguments after a selected Python script or module belong to that application. The installer follows symlinks and compares hard-link identities using the entry’s working directory and PATH override, or the inherited search path. An unresolved executable, unknown relative base, wrapper-selected environment or opaque command can require manual review. The diagnostic names the entry. Before adding a user-wide entry, the installer checks Claude’s project `.mcp.json` and shared, local and user settings, Cursor’s project `.cursor/mcp.json`, or Codex’s `.codex/config.toml` layers from the project root to the working directory. For Codex it honors `project_root_markers` in the user config and checks registrations even in a project awaiting trust. Its diagnostic identifies the file to review. The installer also declines TOML layouts that cannot accept a verified new table. A new entry names the installed server by its absolute path, so a client started outside the activated virtual environment still finds it. That server uses the bundled `jev-run` installed beside it when the client’s `PATH` has none. A `jev-run` on the client’s `PATH` is used instead.
 
 The old `systemone` and `systemone-mcp` commands forward to the new commands and print a deprecation line on stderr. Python code can import `jev_brain`. Existing `health` and `decide` clients can still use the local closed-question mock, started with `jev-brain serve --mock`. It returns fixed answers. Set `JEV_BRAIN_URL` to change its default loopback URL. `SYSTEMONE_URL` is the fallback.
 

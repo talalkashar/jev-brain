@@ -25,3 +25,22 @@ class AliasTests(unittest.TestCase):
                         self.assertTrue(proc.stdout.startswith("jev-brain "))
                     else:
                         self.assertEqual(json.loads(proc.stdout)["result"], {})
+
+    def test_legacy_armed_preview_checks_foreground_before_launch(self):
+        from unittest.mock import patch
+
+        from jev_brain import computer_use, foreground
+        from systemone.computer_use import UseRefused, perform
+
+        window = foreground.Window("Mail", "Inbox", "", "AXWindow", "com.apple.mail", 123)
+        with (
+            patch.object(computer_use.sys, "platform", "darwin"),
+            patch.object(foreground, "current", return_value=window) as observe,
+            patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected process launch")),
+            patch.object(computer_use, "_executor") as executor,
+        ):
+            with self.assertRaises(UseRefused) as refusal:
+                perform("Notes", "Count windows", armed=True)
+            self.assertEqual(refusal.exception.outcome, "sensitive")
+            observe.assert_called_once_with()
+            executor.assert_not_called()

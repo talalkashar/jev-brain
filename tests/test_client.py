@@ -16,6 +16,21 @@ class JevBrainClientTests(unittest.TestCase):
         self.addCleanup(self.server.close)
         self.client = JevBrainClient(self.server.url, timeout=2)
 
+    def test_legacy_mock_imports_share_the_current_implementations(self):
+        from systemone.client import SystemOneClient
+        from systemone.engine import MockEngine as LegacyEngine
+        from systemone.server import DecisionServer as LegacyServer
+        from systemone.questions import validate_questions, validate_state
+        from systemone.cli import run
+        from jev_brain import cli, questions
+
+        self.assertIs(SystemOneClient, JevBrainClient)
+        self.assertIs(LegacyEngine, MockEngine)
+        self.assertIs(LegacyServer, DecisionServer)
+        self.assertIs(validate_questions, questions.validate_questions)
+        self.assertIs(validate_state, questions.validate_state)
+        self.assertIs(run, cli.run)
+
     def test_system_one_returns_answers_and_model(self):
         decision = self.client.system_one(
             "hello",

@@ -35,8 +35,9 @@ def _server_entry() -> dict:
 
 
 def _toml_block() -> str:
-    # A JSON string literal is a valid TOML basic string for any path.
-    return f"[mcp_servers.jev-brain]\ncommand = {json.dumps(server_command())}\nargs = []\n"
+    # TOML accepts Unicode scalars directly, but forbids a literal DEL.
+    command = json.dumps(server_command(), ensure_ascii=False).replace("\x7f", r"\u007f")
+    return f"[mcp_servers.jev-brain]\ncommand = {command}\nargs = []\n"
 
 
 class InstallError(ValueError):
@@ -49,7 +50,7 @@ class PlannedWrite:
 
     path: Path
     content: str
-    existing: str | None
+    existing: str | None = None
 
 
 def plan_install(home: Path, agents: tuple[str, ...] | list[str] = AGENTS) -> list[PlannedWrite]:
@@ -59,11 +60,20 @@ def plan_install(home: Path, agents: tuple[str, ...] | list[str] = AGENTS) -> li
     planned: list[PlannedWrite] = []
     for name in chosen:
         path = _config_path(root, name)
-        existing = _read(path)
-        if name == "codex":
-            content = _upsert_toml(existing or "")
-        else:
-            content = _upsert_json(existing)
+        try:
+            existing = _read(path)
+            content = _upsert_toml(existing or "") if name == "codex" else _upsert_json(existing)
+        except (InstallError, OSError, UnicodeError) as exc:
+            raise InstallError(f"Review {path} for manual setup. {exc}") from exc
+        if content != existing:
+            # Check every selected destination while the install is still read-only.
+            parent = path.parent if path.parent.exists() else root
+            temporary = path.with_name(path.name + ".jev-brain-tmp")
+            if not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
+                raise InstallError(f"Directory unavailable for writing. Set up {path} manually.")
+            if temporary.exists() or temporary.is_symlink():
+                raise InstallError(f"refusing to replace {temporary}. Set up {path} manually.")
+            _check_project_scopes(root, name, path, existing)
         planned.append(PlannedWrite(path, content, existing))
     return planned
 
@@ -74,7 +84,7 @@ def apply_install(home: Path, planned: list[PlannedWrite], *, yes: bool) -> str:
     lines = [f"home: {root}"]
     for item in planned:
         _require_inside(root, item.path)
-        lines.append(f"agent: {_agent_label(root, item.path)}")
+        lines.append(f"agent: {_AGENT_LABELS.get(item.path.name, item.path.name)}")
         lines.append(f"file: {item.path.relative_to(root).as_posix()}")
         lines.append("keep existing MCP configuration" if item.content == item.existing else
                      f"add jev-brain with command {server_command()}")
@@ -112,23 +122,35 @@ def _home_dir(home: Path) -> Path:
 
 _AGENT_LABELS = {
     ".claude.json": "Claude Code",
-    ".cursor/mcp.json": "Cursor",
-    ".codex/config.toml": "Codex",
+    "mcp.json": "Cursor",
+    "config.toml": "Codex",
 }
-
-
-def _agent_label(home: Path, path: Path) -> str:
-    return _AGENT_LABELS.get(path.relative_to(home).as_posix(), path.name)
 
 
 def _config_path(home: Path, agent: str) -> Path:
     if agent == "claude-code":
-        return _require_inside(home, home / ".claude.json")
-    if agent == "cursor":
+        selected = os.environ.get("CLAUDE_CONFIG_DIR")
+        if not selected:
+            return _require_inside(home, home / ".claude.json")
+        profile, filename = Path(selected), ".claude.json"
+    elif agent == "cursor":
         return _require_inside(home, home / ".cursor" / "mcp.json")
-    if agent == "codex":
-        return _require_inside(home, home / ".codex" / "config.toml")
-    raise InstallError(f"unknown agent {agent!r}")
+    elif agent == "codex":
+        selected = os.environ.get("CODEX_HOME")
+        profile = Path(selected) if selected else home / ".codex"
+        filename = "config.toml"
+    else:
+        raise InstallError(f"unknown agent {agent!r}")
+
+    path = profile.absolute() / filename
+    try:
+        if (selected or profile.exists() or profile.is_symlink()) and not profile.is_dir():
+            raise InstallError("The profile must be an existing directory.")
+        if path.is_symlink():
+            raise InstallError("The config file is a symbolic link.")
+        return _require_inside(home, path)
+    except (InstallError, OSError, RuntimeError) as exc:
+        raise InstallError(f"{_AGENT_LABELS[filename]} requires manual setup at {path}. {exc}") from exc
 
 
 def _require_inside(home: Path, path: Path) -> Path:
@@ -211,16 +233,73 @@ def _unique_keys(pairs):
     return values
 
 
-def _upsert_json(existing: str | None) -> str:
-    if existing is None or existing.strip() == "":
-        data: dict = {}
-    else:
+def _json_object(text: str) -> dict:
+    try:
+        data = json.loads(text, object_pairs_hook=_unique_keys)
+    except json.JSONDecodeError as exc:
+        raise InstallError(f"agent config is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise InstallError("agent config must be a JSON object")
+    return data
+
+
+def _project_configs(home: Path, agent: str, user_config: Path, existing: str | None):
+    cwd = Path.cwd()
+    ancestors = (cwd, *cwd.parents)
+    if agent == "codex":
+        # The user TOML has already passed _upsert_toml. A project layer
+        # cannot choose its own root or exclude a parent from inspection.
+        markers = tomllib.loads(existing or "").get("project_root_markers", [".git"])
+        if not isinstance(markers, list) or not all(isinstance(m, str) and m for m in markers):
+            raise InstallError(f"Review project_root_markers in {user_config} before installing.")
+        root = next((p for p in ancestors if any((p / marker).exists() for marker in markers)), cwd)
+        for directory in ancestors:
+            layer = directory / ".codex/config.toml"
+            if layer != user_config:
+                yield layer
+            if directory == root:
+                break
+        return
+
+    if agent == "claude-code":
+        profile = user_config.parent if os.environ.get("CLAUDE_CONFIG_DIR") else home / ".claude"
+        yield profile / "settings.json"
+    for directory in ancestors:
+        if directory == home and directory != cwd:
+            break
+        if agent == "cursor":
+            if directory != home:
+                yield directory / ".cursor/mcp.json"
+        else:
+            yield directory / ".mcp.json"
+            yield directory / ".claude/settings.json"
+            yield directory / ".claude/settings.local.json"
+        if directory == home or (directory / ".git").exists():
+            break
+
+
+def _check_project_scopes(home: Path, agent: str, user_config: Path, existing: str | None) -> None:
+    for path in dict.fromkeys(_project_configs(home, agent, user_config, existing)):
         try:
-            data = json.loads(existing, object_pairs_hook=_unique_keys)
-        except json.JSONDecodeError as exc:
-            raise InstallError(f"agent config is not valid JSON: {exc}") from exc
-        if not isinstance(data, dict):
-            raise InstallError("agent config must be a JSON object")
+            if path.is_symlink():
+                raise InstallError("Review this linked configuration before installing.")
+            content = _read(path)
+            if content is None:
+                continue
+            if agent == "codex":
+                config = tomllib.loads(content)
+                servers = config.get("mcp_servers", {})
+            else:
+                config = _json_object(content)
+                servers = config.get("mcpServers", {})
+            if _has_server_policy(servers, config):
+                raise InstallError("Keep the existing MCP registration and its permissions.")
+        except (InstallError, tomllib.TOMLDecodeError, OSError, UnicodeError) as exc:
+            raise InstallError(f"Review {path} before installing. {exc}") from exc
+
+
+def _upsert_json(existing: str | None) -> str:
+    data = _json_object(existing) if existing and existing.strip() else {}
     servers = data.get("mcpServers", {})
     if not isinstance(servers, dict):
         raise InstallError("mcpServers must be a JSON object")

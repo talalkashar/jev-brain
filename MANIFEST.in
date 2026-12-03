@@ -1,0 +1,6 @@
+include README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md
+include tests/srcpath.py tests/run_ci.py tests/check_installed_upgrade.py tests/stubs/jev-run
+include .github/workflows/ci.yml
+include runner/jev_run.py runner/pyproject.toml runner/LICENSE runner/NOTICE
+recursive-include examples *.py *.md *.json *.sh
+recursive-include docs *.md *.png

@@ -101,11 +101,14 @@ class GateReviewTests(unittest.TestCase):
         stream = Stdin(Bounded(b"x" * 4096 + b'\n{"jsonrpc":"2.0","id":5,"method":"ping"}\n'))
         with stream, patch.object(sys, "stdin", stream), patch.object(mcp_server, "MAX_LINE_CHARS", 256), \
                 redirect_stdout(io.StringIO()) as out:
-            mcp_server.serve_stdio()
+            with self.assertRaises(SystemExit) as status:
+                mcp_server.main()
+        self.assertEqual(status.exception.code, 0)
         self.assertEqual([json.loads(s)["id"] for s in out.getvalue().splitlines()], [None, 5])
 
 
 class InstallReviewTests(unittest.TestCase):
+    @patch.dict(os.environ, CODEX_HOME="")
     def test_installer_preserves_restrictions_and_hides_unrelated_config(self):
         for server in ("systemone", "jev-brain"):
             for agent in ("codex", "cursor"):

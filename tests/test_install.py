@@ -6,6 +6,7 @@ The test process keeps the real HOME. Only the child process sees the temp one.
 import json
 import os
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -19,10 +20,14 @@ class InstallCommandTests(unittest.TestCase):
         self.home = Path(self._temp.name)
         self.addCleanup(self._temp.cleanup)
 
-    def _child_env(self):
+    def _child_env(self, **extra):
         # Path.home() reads USERPROFILE on Windows and HOME elsewhere.
-        return _env(HOME=str(self.home), USERPROFILE=str(self.home),
-                    PATH=str(self.home) + os.pathsep + os.environ.get("PATH", ""))
+        env = _env(HOME=str(self.home), USERPROFILE=str(self.home),
+                   PATH=str(self.home) + os.pathsep + os.environ.get("PATH", ""))
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        env.pop("CODEX_HOME", None)
+        env.update(extra)
+        return env
 
     def _assert_targeted_temp_home(self, stdout: str):
         home_line = stdout.splitlines()[0]
@@ -93,6 +98,252 @@ class InstallCommandTests(unittest.TestCase):
         self.assertFalse((self.home / ".codex" / "config.toml").exists())
         data = json.loads(written.read_text(encoding="utf-8"))
         self.assertEqual(data["mcpServers"]["jev-brain"]["command"], install.server_command())
+
+    def test_claude_checks_project_registration_and_settings_before_any_write(self):
+        with tempfile.TemporaryDirectory() as temp:
+            project = Path(temp)
+            nested = project / "src"
+            nested.mkdir()
+            (project / ".git").mkdir()
+            fixtures = [
+                (project / ".mcp.json", {"mcpServers": {"desk": {"command": "systemone-mcp"}}}),
+                (project / ".claude/settings.json", {"disabledMcpjsonServers": ["systemone"]}),
+                (project / ".claude/settings.local.json", {"permissions": {"deny": ["mcp__systemone__use"]}}),
+                (self.home / ".claude/settings.json", {"permissions": {"ask": ["mcp__jev-brain__use"]}}),
+            ]
+            for path, config in fixtures:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                original = json.dumps(config).encode()
+                path.write_bytes(original)
+                for flags in ([], ["--yes"]):
+                    with self.subTest(path=path, flags=flags):
+                        result = _run(["install", "--agent", "cursor", "--agent", "claude-code", *flags],
+                                      cwd=nested, env=self._child_env())
+                        self.assertEqual(result.returncode, 2, result.stdout)
+                        self.assertIn(str(path.resolve()), result.stderr)
+                        self.assertNotIn("add jev-brain", result.stdout)
+                        self.assertEqual(path.read_bytes(), original)
+                        self.assertFalse((self.home / ".claude.json").exists())
+                        self.assertFalse((self.home / ".cursor").exists())
+                path.unlink()
+
+            (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"other": {"url": "https://example.org"}}}))
+            result = _run(["install", "--agent", "claude-code", "--yes"], cwd=nested, env=self._child_env())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("jev-brain", json.loads((self.home / ".claude.json").read_text())["mcpServers"])
+
+    def test_custom_claude_settings_control_install(self):
+        profile = self.home / "work profile"
+        project = self.home / "project"
+        profile.mkdir()
+        project.mkdir()
+        settings = profile / "settings.json"
+        inactive_settings = self.home / ".claude/settings.json"
+        inactive_settings.parent.mkdir()
+        policy = '{"permissions":{"deny":["mcp__jev-brain__use"]}}'
+        settings.write_text(policy)
+        inactive_settings.write_text(policy)
+        env = self._child_env(CLAUDE_CONFIG_DIR=os.path.relpath(profile, project))
+        args = ["install", "--agent", "cursor", "--agent", "claude-code"]
+        for flags in ([], ["--yes"]):
+            result = _run([*args, *flags], cwd=project, env=env)
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn(str(settings.resolve()), result.stderr)
+            self.assertFalse((self.home / ".cursor").exists())
+            self.assertFalse((profile / ".claude.json").exists())
+            self.assertFalse((self.home / ".claude.json").exists())
+            self.assertEqual(settings.read_text(), policy)
+
+        settings.write_text("{}")
+        result = _run([*args, "--yes"], cwd=project, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("jev-brain", json.loads((profile / ".claude.json").read_text())["mcpServers"])
+        self.assertFalse((self.home / ".claude.json").exists())
+        self.assertEqual(inactive_settings.read_text(), policy)
+
+    def test_unsupported_claude_profile_stops_all_selected_agents(self):
+        with tempfile.TemporaryDirectory() as outside:
+            for profile in (Path(outside), self.home / "missing"):
+                for flags in ([], ["--yes"]):
+                    with self.subTest(profile=profile, flags=flags):
+                        result = _run(["install", "--agent", "cursor", "--agent", "claude-code", *flags],
+                                      env=self._child_env(CLAUDE_CONFIG_DIR=str(profile)))
+                        self.assertEqual(result.returncode, 2, result.stdout)
+                        self.assertIn(str(profile / ".claude.json"), result.stderr)
+                        self.assertIn("manual", result.stderr.lower())
+                        self.assertFalse((profile / ".claude.json").exists())
+                        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_project_server_blocks_user_install_for_cursor_and_codex(self):
+        command = json.dumps(str(self.home / "systemone-mcp"))
+        for agent, relative, registration, unrelated in (
+            ("cursor", ".cursor/mcp.json",
+             '{"mcpServers":{"desk":{"command":' + command + ',"disabled":true}}}',
+             '{"mcpServers":{"docs":{"url":"https://example.org"}}}'),
+            ("codex", ".codex/config.toml",
+             '[mcp_servers.desk]\ncommand = ' + command + '\nenabled_tools = ["health"]',
+             '[mcp_servers.docs]\nurl = "https://example.org"'),
+        ):
+            with self.subTest(agent=agent), tempfile.TemporaryDirectory() as temp:
+                project = Path(temp)
+                nested = project / "src" / "pkg"
+                nested.mkdir(parents=True)
+                (project / ".git").write_text("gitdir: elsewhere")
+                path = project / relative
+                path.parent.mkdir()
+                original = registration.encode()
+                path.write_bytes(original)
+                for flags in ([], ["--yes"]):
+                    result = _run(["install", "--agent", "claude-code", "--agent", agent, *flags],
+                                  cwd=nested, env=self._child_env())
+                    self.assertEqual(result.returncode, 2, result.stdout)
+                    self.assertIn(str(path.resolve()), result.stderr)
+                    self.assertNotIn("add jev-brain", result.stdout)
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertFalse((self.home / relative).exists())
+                    self.assertFalse((self.home / ".claude.json").exists())
+
+                path.write_text(unrelated)
+                for flags in ([], ["--yes"]):
+                    result = _run(["install", "--agent", agent, *flags], cwd=nested, env=self._child_env())
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("add jev-brain", result.stdout)
+                    self.assertEqual((self.home / relative).is_file(), bool(flags))
+                    self.assertEqual(path.read_text(), unrelated)
+
+    def test_codex_project_layers_follow_user_root_markers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            middle = root / "src"
+            nested = middle / "pkg"
+            nested.mkdir(parents=True)
+            (root / ".hg").mkdir()
+            (middle / ".git").mkdir()
+            config = self.home / ".codex/config.toml"
+            config.parent.mkdir()
+            config.write_text('project_root_markers = [".hg"]')
+            root_config = root / ".codex/config.toml"
+            root_config.parent.mkdir()
+            root_config.write_text('[mcp_servers.systemone]\nenabled = false')
+            layer = middle / ".codex/config.toml"
+            layer.parent.mkdir()
+            layer.write_text('[mcp_servers.docs]\nurl = "https://example.org"')
+            for conflict in (root_config, layer):
+                if conflict == layer:
+                    root_config.write_text("")
+                    layer.write_text("[malformed")
+                result = _run(["install", "--agent", "codex", "--yes"], cwd=nested, env=self._child_env())
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn(str(conflict.resolve()), result.stderr)
+                self.assertEqual(config.read_text(), 'project_root_markers = [".hg"]')
+            config.write_text("project_root_markers = []")
+            result = _run(["install", "--agent", "codex", "--yes"], cwd=nested, env=self._child_env())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("jev-brain", tomllib.loads(config.read_text())["mcp_servers"])
+
+    def test_custom_codex_profile_controls_project_discovery(self):
+        profile = self.home / "profile"
+        profile.mkdir()
+        nested = self.home / "src"
+        nested.mkdir()
+        (self.home / ".project").touch()
+        # With a custom profile, ~/.codex can itself be a project layer.
+        project_config = self.home / ".codex/config.toml"
+        project_config.parent.mkdir()
+        project_config.write_text('[mcp_servers.systemone]\nenabled = false')
+        config = profile / "config.toml"
+        env = self._child_env(CODEX_HOME=os.path.relpath(profile, nested))
+        for markers, diagnostic in (('[".project"]', project_config), ('false', config)):
+            config.write_text("project_root_markers = " + markers)
+            for flags in ([], ["--yes"]):
+                result = _run(["install", "--agent", "cursor", "--agent", "codex", *flags],
+                              cwd=nested, env=env)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn(str(diagnostic.resolve()), result.stderr)
+                self.assertFalse((self.home / ".cursor").exists())
+                self.assertEqual(config.read_text(), "project_root_markers = " + markers)
+                self.assertEqual(project_config.read_text(), '[mcp_servers.systemone]\nenabled = false')
+
+    def test_unsupported_codex_profile_stops_all_selected_agents(self):
+        with tempfile.TemporaryDirectory() as outside:
+            plain_file = self.home / "file"
+            plain_file.touch()
+            for profile in (Path(outside), plain_file, self.home / "missing"):
+                for flags in ([], ["--yes"]):
+                    with self.subTest(profile=profile, flags=flags):
+                        result = _run(["install", *flags], env=self._child_env(CODEX_HOME=str(profile)))
+                        self.assertEqual(result.returncode, 2, result.stdout)
+                        self.assertIn(str(profile / "config.toml"), result.stderr)
+                        self.assertIn("manual", result.stderr.lower())
+                        self.assertFalse((profile / "config.toml").exists())
+                        self.assertEqual(list(self.home.iterdir()), [plain_file])
+
+    def test_codex_preserves_similarly_named_servers_and_their_nested_tables(self):
+        path = self.home / ".codex" / "config.toml"
+        path.parent.mkdir()
+        before = '[mcp_servers.systemone2]\nurl = "https://example.org/two"\n'
+        before += '[mcp_servers.systemone2.headers]\nLabel = "two"\n'
+        after = '[mcp_servers.systemone-dev]\nurl = "https://example.org/dev"\n'
+        after += '[mcp_servers.systemone-dev.headers]\nLabel = "dev"\n'
+        legacy = '[mcp_servers.systemone]\ncommand = "systemone-mcp"\nargs = []\n'
+        legacy += '[mcp_servers.systemone.env]\nSETTING = "keep"\n'
+        for middle in ("", legacy):
+            with self.subTest(legacy=bool(middle)):
+                original = before + middle + after
+                path.write_text(original, encoding="utf-8")
+                result = _run(["install", "--agent", "codex", "--yes"], env=self._child_env())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                text = path.read_text(encoding="utf-8")
+                expected = tomllib.loads(original)
+                if middle:
+                    self.assertEqual(text, original)
+                else:
+                    expected["mcp_servers"]["jev-brain"] = {"command": install.server_command(), "args": []}
+                    self.assertTrue(text.startswith(original))
+                self.assertEqual(tomllib.loads(text), expected)
+                result = _run(["install", "--agent", "codex", "--yes"], env=self._child_env())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(path.read_text(encoding="utf-8"), text)
+
+    def test_codex_ignores_table_header_inside_multiline_string(self):
+        path = self.home / ".codex" / "config.toml"
+        path.parent.mkdir()
+        path.write_text(
+            "[mcp_servers.systemone]\n"
+            'command = "old"\n'
+            "[mcp_servers.systemone.env]\n"
+            "CONFIG = '''\n"
+            "[mcp_servers.systemone-dev]\n"
+            "'''\n"
+            "[mcp_servers.calendar]\n"
+            'command = "keep"\n',
+            encoding="utf-8",
+        )
+        original = path.read_bytes()
+        command = ["install", "--agent", "codex", "--yes"]
+        result = _run(command, env=self._child_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first = path.read_bytes()
+        self.assertEqual(first, original)
+        self.assertEqual(tomllib.loads(first.decode("utf-8"))["mcp_servers"], {
+            "calendar": {"command": "keep"},
+            "systemone": {"command": "old", "env": {"CONFIG": "[mcp_servers.systemone-dev]\n"}},
+        })
+        result = _run(command, env=self._child_env())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(path.read_bytes(), first)
+
+    def test_codex_conflicting_inline_table_leaves_files_untouched(self):
+        path = self.home / ".codex" / "config.toml"
+        path.parent.mkdir()
+        original = b'mcp_servers = { calendar = { url = "https://example.org/calendar" } }\r\n'
+        path.write_bytes(original)
+        result = _run(["install", "--yes"], env=self._child_env())
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("Cannot add the MCP server safely to this TOML configuration.", result.stderr)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse((self.home / ".claude.json").exists())
+        self.assertFalse((self.home / ".cursor").exists())
 
     def test_invalid_json_exits_2_and_leaves_bytes_unchanged(self):
         path = self.home / ".claude.json"

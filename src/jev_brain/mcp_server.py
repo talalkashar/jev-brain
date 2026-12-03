@@ -88,21 +88,25 @@ TOOLS = [
 
 def main() -> None:
     _configure_stdio()
-    raise SystemExit(serve_stdio())
+    raise SystemExit(_serve_stdio(getattr(sys.stdin, "buffer", sys.stdin)))
 
 
 def serve_stdio() -> int:
-    stream = sys.stdin.buffer
+    """Serve a caller's text stream, including any data it has already buffered."""
+    return _serve_stdio(sys.stdin)
+
+
+def _serve_stdio(stream) -> int:
     while line := stream.readline(MAX_LINE_CHARS + 1):
         if len(line) > MAX_LINE_CHARS:
-            while line and not line.endswith(b"\n"):
+            while line and line[-1:] not in (b"\n", "\n"):
                 line = stream.readline(MAX_LINE_CHARS + 1)
             _write(_error(None, -32700, "Parse error"))
             continue
         if not line.strip():
             continue
         try:
-            message = json.loads(line.decode("utf-8"))
+            message = json.loads(line.decode("utf-8") if isinstance(line, bytes) else line)
         except (ValueError, RecursionError):
             _write(_error(None, -32700, "Parse error"))
             continue

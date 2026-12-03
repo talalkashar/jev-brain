@@ -19,7 +19,7 @@ from unittest.mock import patch
 from test_review4 import fake_adapter
 import test_review5
 from test_runner import jev_run
-from jev_brain import computer_use as gate, foreground, install
+from jev_brain import cli, computer_use as gate, foreground, install, local
 
 
 class LauncherTests(unittest.TestCase):
@@ -79,9 +79,10 @@ class LauncherTests(unittest.TestCase):
 
 
 class QuickStartTests(unittest.TestCase):
+    @patch.dict(os.environ, CODEX_HOME="")
     def test_new_entries_name_the_installed_server_by_absolute_path(self):
         with tempfile.TemporaryDirectory() as tmp:
-            scripts, home = Path(tmp) / "venv-bin", Path(tmp) / "home"
+            scripts, home = Path(tmp) / "venv-🚀", Path(tmp) / "home"
             scripts.mkdir()
             home.mkdir()
             server = scripts / ("jev-brain-mcp.exe" if os.name == "nt" else "jev-brain-mcp")
@@ -125,8 +126,13 @@ class QuickStartTests(unittest.TestCase):
             with patch.object(sysconfig, "get_path", lambda name, *a, **k: str(scripts) if name == "scripts"
                               else real(name, *a, **k)), \
                     patch.object(gate.importlib.util, "find_spec", return_value=spec):
-                with patch.object(shutil, "which", return_value=None):
+                with patch.dict(os.environ, PATH=""), patch.object(sys, "platform", "darwin"), \
+                        patch.object(foreground, "permissions", return_value=(True, False)), \
+                        patch.object(local, "consented", return_value=False), redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(gate._executor(), gate.backend_command())
+                    self.assertEqual(cli.run(["doctor"]), 0)
+                self.assertIn(f"jev-run: {bundled}", output.getvalue())
+                self.assertIn("typesafe-computer-use: installed", output.getvalue())
                 # A deliberate external runner on the client PATH still wins.
                 external = Path(tmp) / "elsewhere" / "jev-run"
                 external.parent.mkdir()

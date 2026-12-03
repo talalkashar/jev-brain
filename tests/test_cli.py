@@ -26,10 +26,10 @@ def _env(**extra):
     return env
 
 
-def _run(args, env=None, timeout=10):
+def _run(args, env=None, timeout=10, cwd=ROOT):
     return subprocess.run(
         [sys.executable, "-m", "jev_brain.cli", *args],
-        cwd=ROOT,
+        cwd=cwd,
         env=env or _env(),
         capture_output=True,
         text=True,
