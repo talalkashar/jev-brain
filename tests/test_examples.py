@@ -2,6 +2,7 @@
 
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -10,24 +11,40 @@ import unittest
 import venv
 from pathlib import Path
 
-from test_cli import ROOT
-from systemone.engine import MockEngine
+from test_cli import ROOT, _run
+from jev_brain.engine import MockEngine
 
 
 class ExampleTests(unittest.TestCase):
+    def test_first_readme_command_previews_notes_without_installing(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        snippet = re.search(r"```sh\n(.*?)\n```", readme, re.DOTALL)
+        self.assertIsNotNone(snippet)
+        argv = shlex.split(snippet[1].replace("\\\n", " "))
+        self.assertEqual(argv[:4], ["uvx", "--from", "git+https://github.com/talalkashar/jev-brain", "jev-brain"])
+        self.assertEqual(argv[4:7], ["use", "--target", "Notes"])
+        result = _run(argv[4:])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = json.loads(result.stdout)
+        self.assertEqual(body["mode"], "dry-run")
+        self.assertIs(body["started"], False)
+        before_install = readme[snippet.end():readme.index("git clone")]
+        for key in ("mode", "started"):
+            self.assertIn(json.dumps(key) + ": " + json.dumps(body[key]), before_install)
+
     @unittest.skipUnless(sys.platform == "win32", "requires Windows PowerShell")
     def test_windows_client_config_examples(self):
         guide = (ROOT / "docs" / "clients.md").read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory(prefix="client setup ") as directory:
             checkout = Path(directory).resolve()
             venv.EnvBuilder().create(checkout / ".venv")
-            exe = str(checkout / ".venv" / "Scripts" / "systemone-mcp.exe")
+            exe = str(checkout / ".venv" / "Scripts" / "jev-brain-mcp.exe")
             examples = [
                 ("Claude Code and Cursor", json.loads, {"mcpServers": {
-                    "systemone": {"type": "stdio", "command": exe, "args": []},
+                    "jev-brain": {"type": "stdio", "command": exe, "args": []},
                 }}),
                 ("Codex", tomllib.loads, {"mcp_servers": {
-                    "systemone": {"command": exe, "args": []},
+                    "jev-brain": {"command": exe, "args": []},
                 }}),
             ]
             for heading, parse, expected in examples:

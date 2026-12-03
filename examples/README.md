@@ -1,13 +1,13 @@
 # Three things to try
 
-Run these from the checkout. For commands that start with `systemone`, activate the environment from the [install instructions](../README.md#install-the-cli).
+Run these from the checkout. For commands that start with `jev-brain`, activate the environment from the [install instructions](../README.md#install-the-cli).
 
 ## 1. Inspect a proposed handoff
 
 An agent proposes counting the windows in Notes. Pass the same text your agent would send and inspect the JSON before integrating the command.
 
 ```sh
-systemone use --target Notes --request "count the windows"
+jev-brain use --target Notes --request "count the windows"
 ```
 
 Exit 0 with `"started": false` means the preview succeeded and the runner stayed idle. You can try this on a machine without Notes.
@@ -15,7 +15,7 @@ Exit 0 with `"started": false` means the preview succeeded and the runner stayed
 ## 2. Check your caller's refusal path
 
 ```sh
-systemone use --target Mail --request "count the windows"
+jev-brain use --target Mail --request "count the windows"
 ```
 
 Expect exit 2, an empty stdout and `refusing a sensitive surface: mail` on stderr. Handle the refusal before parsing stdout. To exercise both cases together, run `python3 examples/preview.py` from the checkout.
@@ -25,7 +25,7 @@ Expect exit 2, an empty stdout and `refusing a sensitive surface: mail` on stder
 Start the local mock in one terminal. Leave it running while you try the request.
 
 ```sh
-systemone serve --mock
+jev-brain serve --mock
 ```
 
 From the checkout in a second terminal, send the [sample build failure](queue.json).
@@ -38,7 +38,7 @@ curl --fail --silent --show-error -H 'Content-Type: application/json' \
 Look for `"model": "mock"` and the label `ci`. The mock always picks the first choice. To send the same question with the installed CLI, activate the virtual environment in that terminal and run the following command.
 
 ```sh
-systemone decide --state "The build failed on main" \
+jev-brain decide --state "The build failed on main" \
   --question "route:choice:Which queue should take this?" \
   --criteria ci="Build, test, and deploy failures" \
   --criteria product="User-facing defects"

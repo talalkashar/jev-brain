@@ -12,7 +12,7 @@ def main():
 
     for target in ("Notes", "Mail"):
         result = subprocess.run(
-            [sys.executable, "-m", "systemone.cli", "use",
+            [sys.executable, "-m", "jev_brain.cli", "use",
              "--target", target, "--request", "count the windows"],
             cwd=Path(__file__).resolve().parents[1] / "src",
             capture_output=True,
