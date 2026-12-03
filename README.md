@@ -2,23 +2,23 @@
 
 Preview a desktop action your agent proposes. Get a JSON plan for Notes or a refusal for Mail before a runner starts.
 
-<img src="docs/preview.png" width="480" alt="Terminal output: Notes returns a dry run with started=false and exit 0. Mail is refused with exit 2.">
+## Quick start
 
-**Try it with Git and uv** (Python 3.11+). This installs the CLI in an isolated environment and runs the Notes sample.
-
-```sh
-uvx --from git+https://github.com/talalkashar/jev-brain \
-  systemone use --target Notes --request "count the windows"
-```
-
-Look for `"mode": "dry-run"` and `"started": false`. Notes can be closed. No account, API key, model, desktop permission or `jev-run` is needed.
-
-**With Git and Python alone**, paste this into a macOS or Linux shell to reproduce both outcomes in the screenshot.
+With Git and Python 3.11+, run the two sample requests from a fresh checkout.
 
 ```sh
-git clone https://github.com/talalkashar/jev-brain && \
+git clone https://github.com/talalkashar/jev-brain &&
   cd jev-brain && python3 examples/preview.py
 ```
+
+```text
+Notes: dry-run, started=false
+exit 0
+Mail: refusing a sensitive surface: mail
+exit 2
+```
+
+The example prints each request's exit code. Both apps can stay closed. The preview needs no desktop permissions, model or API key.
 
 ## Status
 
@@ -31,6 +31,13 @@ The repository is **jev-brain**. The package and CLI are **SystemOne** (`systemo
 | Start an external runner with `--arm` | A separately obtained, trusted, compatible `jev-run` on PATH |
 
 ## Install the CLI
+
+To print the full Notes plan with Git and uv, use this command.
+
+```sh
+uvx --from git+https://github.com/talalkashar/jev-brain \
+  systemone use --target Notes --request "count the windows"
+```
 
 From the checkout, create a persistent environment for the CLI and MCP server.
 
